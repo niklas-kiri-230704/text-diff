@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Text / JSON Diff</title>
+<style>
+:root{--bg:#0f1117;--bg-elev:#181b24;--bg-elev2:#1f2330;--border:#2a2f3d;--text:#e6e8ee;--text-dim:#9aa1b1;--accent:#6ea8fe;--accent-dim:#34406b;--good:#3fb950;--danger:#f85149;--code-bg:#0b0d13;--radius:10px;}
+*{box-sizing:border-box;} html,body{margin:0;padding:0;}
+body{background:var(--bg);color:var(--text);min-height:100vh;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+button{font:inherit;cursor:pointer;} input,textarea,select{font:inherit;}
+
+header{position:sticky;top:0;z-index:10;background:var(--bg-elev);border-bottom:1px solid var(--border);padding:12px 16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+.logo{font-size:20px;font-weight:700;letter-spacing:.2px;}
+.logo span{color:var(--accent);}
+header .spacer{flex:1;}
+
+.btn{background:var(--bg-elev2);border:1px solid var(--border);color:var(--text);padding:9px 14px;border-radius:var(--radius);}
+.btn:hover{border-color:var(--accent);}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#08101f;font-weight:600;}
+
+main{padding:16px;max-width:1400px;margin:0 auto;}
+
+.opts{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-bottom:14px;color:var(--text-dim);}
+.opts label{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;color:var(--text);}
+.opts input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);}
+
+.panes{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px;}
+.pane{display:flex;flex-direction:column;}
+.pane h2{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px;}
+textarea{width:100%;min-height:200px;resize:vertical;background:var(--code-bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;font:13px/1.5 "SF Mono","Cascadia Code",Consolas,monospace;}
+textarea:focus{outline:none;border-color:var(--accent);}
+
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px;}
+.summary{color:var(--text-dim);font-size:14px;}
+.summary .add{color:var(--good);font-weight:600;}
+.summary .del{color:var(--danger);font-weight:600;}
+.msg{color:var(--danger);font-size:13px;}
+.msg.ok{color:var(--good);}
+.warn{color:#e3b341;}
+
+.result{background:var(--code-bg);border:1px solid var(--border);border-radius:var(--radius);overflow:auto;}
+table.diff{border-collapse:collapse;width:100%;font:13px/1.5 "SF Mono","Cascadia Code",Consolas,monospace;}
+table.diff td{padding:0 8px;vertical-align:top;white-space:pre-wrap;word-break:break-word;}
+td.ln{width:1%;text-align:right;color:var(--text-dim);background:var(--bg-elev);user-select:none;border-right:1px solid var(--border);padding:0 8px;min-width:42px;}
+td.code{width:50%;}
+tr.eq td.code{color:var(--text-dim);}
+tr.add td.code{background:rgba(63,185,80,.13);color:var(--text);}
+tr.del td.code{background:rgba(248,81,73,.13);color:var(--text);}
+td.empty{background:var(--bg-elev2);opacity:.4;}
+.wadd{background:rgba(63,185,80,.32);border-radius:3px;}
+.wdel{background:rgba(248,81,73,.32);border-radius:3px;}
+.empty-state{padding:24px;color:var(--text-dim);text-align:center;}
+
+@media (max-width:760px){
+  .panes{grid-template-columns:1fr;}
+  td.code{white-space:pre-wrap;}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">🔀 Diff<span>Tool</span></div>
+  <div class="spacer"></div>
+  <button class="btn" id="swapBtn">⇄ Swap</button>
+  <button class="btn" id="clearBtn">Clear</button>
+  <button class="btn primary" id="compareBtn">Compare</button>
+</header>
+
+<main>
+  <div class="opts">
+    <label><input type="checkbox" id="optLive" checked> Live</label>
+    <label><input type="checkbox" id="optJson"> JSON mode (normalize)</label>
+    <label><input type="checkbox" id="optTrim"> Ignore lead/trail whitespace</label>
+    <label><input type="checkbox" id="optCase"> Ignore case</label>
+  </div>
+
+  <div class="panes">
+    <div class="pane">
+      <h2>Original</h2>
+      <textarea id="left" spellcheck="false" placeholder="Paste the original text or JSON here…"></textarea>
+    </div>
+    <div class="pane">
+      <h2>Changed</h2>
+      <textarea id="right" spellcheck="false" placeholder="Paste the changed text or JSON here…"></textarea>
+    </div>
+  </div>
+
+  <div class="bar">
+    <span class="summary" id="summary"></span>
+    <span class="msg" id="msg"></span>
+  </div>
+
+  <div class="result" id="result">
+    <div class="empty-state">Enter text on both sides and press Compare.</div>
+  </div>
+</main>
+
+<script>
+'use strict';
+(function(){
+  var LS_KEY = 'diff.state.v1';
+  var MAX_LINES = 3000; // above this per side, fall back to a simpler diff to avoid hanging
+
+  var el = {
+    left: document.getElementById('left'),
+    right: document.getElementById('right'),
+    optLive: document.getElementById('optLive'),
+    optJson: document.getElementById('optJson'),
+    optTrim: document.getElementById('optTrim'),
+    optCase: document.getElementById('optCase'),
+    summary: document.getElementById('summary'),
+    msg: document.getElementById('msg'),
+    result: document.getElementById('result'),
+    swapBtn: document.getElementById('swapBtn'),
+    clearBtn: document.getElementById('clearBtn'),
+    compareBtn: document.getElementById('compareBtn')
+  };
+
+  // ---- helpers ----
+  function escapeHtml(s){
+    return String(s)
+      .replace(/&/g,'&amp;')
+      .replace(/</g,'&lt;')
+      .replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;')
+      .replace(/'/g,'&#39;');
+  }
+
+  // Recursively sort object keys so semantically-equal JSON normalizes identically.
+  function sortKeys(value){
+    if (Array.isArray(value)) return value.map(sortKeys);
+    if (value && typeof value === 'object'){
+      var out = {};
+      Object.keys(value).sort().forEach(function(k){ out[k] = sortKeys(value[k]); });
+      return out;
+    }
+    return value;
+  }
+
+  function normalizeLine(line){
+    var s = line;
+    if (el.optTrim.checked) s = s.replace(/^\s+/, '').replace(/\s+$/, '');
+    if (el.optCase.checked) s = s.toLowerCase();
+    return s;
+  }
+
+  function splitLines(text){
+    // Normalize newlines; keep a trailing empty line consistent across inputs.
+    return text.replace(/\r\n?/g, '\n').split('\n');
+  }
+
+  // ---- LCS line diff (pure JS) ----
+  // Returns an array of ops: {type:'eq'|'add'|'del', left:string|null, right:string|null}
+  // Comparison uses normalized keys; the original (raw) lines are preserved for display.
+  function lcsDiff(aRaw, bRaw){
+    var a = aRaw.map(normalizeLine);
+    var b = bRaw.map(normalizeLine);
+    var n = a.length, m = b.length;
+
+    // DP table of LCS lengths. (n+1) x (m+1). Capped by MAX_LINES guard before calling.
+    var dp = new Array(n + 1);
+    for (var i = 0; i <= n; i++){
+      dp[i] = new Int32Array(m + 1);
+    }
+    for (var i = n - 1; i >= 0; i--){
+      var row = dp[i], next = dp[i + 1];
+      var ai = a[i];
+      for (var j = m - 1; j >= 0; j--){
+        if (ai === b[j]) row[j] = next[j + 1] + 1;
+        else row[j] = next[j] >= row[j + 1] ? next[j] : row[j + 1];
+      }
+    }
+
+    var ops = [];
+    var i = 0, j = 0;
+    while (i < n && j < m){
+      if (a[i] === b[j]){
+        ops.push({ type:'eq', left:aRaw[i], right:bRaw[j] });
+        i++; j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]){
+        ops.push({ type:'del', left:aRaw[i], right:null });
+        i++;
+      } else {
+        ops.push({ type:'add', left:null, right:bRaw[j] });
+        j++;
+      }
+    }
+    while (i < n){ ops.push({ type:'del', left:aRaw[i], right:null }); i++; }
+    while (j < m){ ops.push({ type:'add', left:null, right:bRaw[j] }); j++; }
+    return ops;
+  }
+
+  // Simple O(n) fallback for very large inputs: line-by-line positional compare.
+  function simpleDiff(aRaw, bRaw){
+    var a = aRaw.map(normalizeLine);
+    var b = bRaw.map(normalizeLine);
+    var max = Math.max(a.length, b.length);
+    var ops = [];
+    for (var k = 0; k < max; k++){
+      var la = k < a.length ? a[k] : null;
+      var lb = k < b.length ? b[k] : null;
+      if (la !== null && lb !== null){
+        if (la === lb) ops.push({ type:'eq', left:aRaw[k], right:bRaw[k] });
+        else { ops.push({ type:'del', left:aRaw[k], right:null }); ops.push({ type:'add', left:null, right:bRaw[k] }); }
+      } else if (la !== null){
+        ops.push({ type:'del', left:aRaw[k], right:null });
+      } else {
+        ops.push({ type:'add', left:null, right:bRaw[k] });
+      }
+    }
+    return ops;
+  }
+
+  // ---- word-level diff for changed line pairs (LCS over tokens) ----
+  function tokenize(s){
+    // Split into words and whitespace/punctuation runs, keeping separators.
+    return s.match(/\s+|\w+|[^\s\w]+/g) || [];
+  }
+
+  function wordDiffHtml(oldStr, newStr){
+    var a = tokenize(oldStr), b = tokenize(newStr);
+    var n = a.length, m = b.length;
+    // Cap word-diff cost; long lines just render plain.
+    if (n * m > 40000){
+      return { left: escapeHtml(oldStr), right: escapeHtml(newStr) };
+    }
+    var dp = [];
+    for (var i = 0; i <= n; i++) dp[i] = new Int32Array(m + 1);
+    for (var i = n - 1; i >= 0; i--){
+      for (var j = m - 1; j >= 0; j--){
+        if (a[i] === b[j]) dp[i][j] = dp[i + 1][j + 1] + 1;
+        else dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+      }
+    }
+    var leftHtml = '', rightHtml = '';
+    var i = 0, j = 0;
+    while (i < n && j < m){
+      if (a[i] === b[j]){ leftHtml += escapeHtml(a[i]); rightHtml += escapeHtml(b[j]); i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]){ leftHtml += '<span class="wdel">' + escapeHtml(a[i]) + '</span>'; i++; }
+      else { rightHtml += '<span class="wadd">' + escapeHtml(b[j]) + '</span>'; j++; }
+    }
+    while (i < n){ leftHtml += '<span class="wdel">' + escapeHtml(a[i]) + '</span>'; i++; }
+    while (j < m){ rightHtml += '<span class="wadd">' + escapeHtml(b[j]) + '</span>'; j++; }
+    return { left: leftHtml, right: rightHtml };
+  }
+
+  // ---- render side-by-side ----
+  // Pair adjacent del/add runs into aligned rows so changes line up and we can
+  // do word-level highlighting; leftover dels/adds render against an empty cell.
+  function render(ops){
+    var rows = [];
+    var i = 0;
+    while (i < ops.length){
+      var op = ops[i];
+      if (op.type === 'eq'){
+        rows.push({ kind:'eq', left:op.left, right:op.right });
+        i++;
+      } else {
+        // collect a run of dels then a run of adds
+        var dels = [], adds = [];
+        while (i < ops.length && ops[i].type === 'del'){ dels.push(ops[i].left); i++; }
+        while (i < ops.length && ops[i].type === 'add'){ adds.push(ops[i].right); i++; }
+        var max = Math.max(dels.length, adds.length);
+        for (var k = 0; k < max; k++){
+          var l = k < dels.length ? dels[k] : null;
+          var r = k < adds.length ? adds[k] : null;
+          rows.push({ kind:'chg', left:l, right:r });
+        }
+      }
+    }
+
+    var ln = 1, rn = 1;
+    var html = '<table class="diff"><tbody>';
+    for (var x = 0; x < rows.length; x++){
+      var row = rows[x];
+      if (row.kind === 'eq'){
+        html += '<tr class="eq">'
+          + '<td class="ln">' + (ln++) + '</td>'
+          + '<td class="code">' + escapeHtml(row.left) + '</td>'
+          + '<td class="ln">' + (rn++) + '</td>'
+          + '<td class="code">' + escapeHtml(row.right) + '</td>'
+          + '</tr>';
+      } else {
+        var leftCell, rightCell, leftNo = '', rightNo = '';
+        if (row.left !== null && row.right !== null){
+          // Aligned change: render as two rows (del then add) with word-level highlight.
+          var wd = wordDiffHtml(row.left, row.right);
+          leftNo = ln++; rightNo = rn++;
+          html += '<tr class="del">'
+            + '<td class="ln">' + leftNo + '</td><td class="code">' + wd.left + '</td>'
+            + '<td class="ln"></td><td class="code empty"></td></tr>';
+          html += '<tr class="add">'
+            + '<td class="ln"></td><td class="code empty"></td>'
+            + '<td class="ln">' + rightNo + '</td><td class="code">' + wd.right + '</td></tr>';
+        } else if (row.left !== null){
+          leftCell = escapeHtml(row.left); leftNo = ln++;
+          html += '<tr class="del">'
+            + '<td class="ln">' + leftNo + '</td><td class="code">' + leftCell + '</td>'
+            + '<td class="ln"></td><td class="code empty"></td></tr>';
+        } else {
+          rightCell = escapeHtml(row.right); rightNo = rn++;
+          html += '<tr class="add">'
+            + '<td class="ln"></td><td class="code empty"></td>'
+            + '<td class="ln">' + rightNo + '</td><td class="code">' + rightCell + '</td></tr>';
+        }
+      }
+    }
+    html += '</tbody></table>';
+    return html;
+  }
+
+  function setMsg(text, cls){
+    el.msg.textContent = text || '';
+    el.msg.className = 'msg' + (cls ? ' ' + cls : '');
+  }
+
+  function compare(){
+    setMsg('');
+    var leftText = el.left.value;
+    var rightText = el.right.value;
+
+    if (el.optJson.checked){
+      var lp, rp, err = null;
+      try { lp = JSON.parse(leftText); } catch (e){ err = 'Original is not valid JSON: ' + e.message; }
+      if (!err){ try { rp = JSON.parse(rightText); } catch (e){ err = 'Changed is not valid JSON: ' + e.message; } }
+      if (err){
+        setMsg(err);
+        el.result.innerHTML = '<div class="empty-state">Fix the JSON to see a diff.</div>';
+        el.summary.innerHTML = '';
+        return;
+      }
+      leftText = JSON.stringify(sortKeys(lp), null, 2);
+      rightText = JSON.stringify(sortKeys(rp), null, 2);
+      setMsg('JSON normalized (keys sorted).', 'ok');
+    }
+
+    var aRaw = splitLines(leftText);
+    var bRaw = splitLines(rightText);
+
+    if (leftText === '' && rightText === ''){
+      el.result.innerHTML = '<div class="empty-state">Enter text on both sides and press Compare.</div>';
+      el.summary.innerHTML = '';
+      return;
+    }
+
+    var ops;
+    if (aRaw.length > MAX_LINES || bRaw.length > MAX_LINES){
+      ops = simpleDiff(aRaw, bRaw);
+      var prev = el.msg.textContent;
+      setMsg((prev ? prev + '  ' : '') + 'Large input (>' + MAX_LINES + ' lines): using fast positional diff.', 'warn');
+    } else {
+      ops = lcsDiff(aRaw, bRaw);
+    }
+
+    var adds = 0, dels = 0;
+    for (var i = 0; i < ops.length; i++){
+      if (ops[i].type === 'add') adds++;
+      else if (ops[i].type === 'del') dels++;
+    }
+
+    if (adds === 0 && dels === 0){
+      el.summary.innerHTML = '<span class="add">No differences</span> — the two sides are identical' + (el.optJson.checked ? ' (after JSON normalization).' : '.');
+    } else {
+      el.summary.innerHTML = '<span class="add">+' + adds + ' addition' + (adds === 1 ? '' : 's') + '</span> &nbsp; '
+        + '<span class="del">−' + dels + ' deletion' + (dels === 1 ? '' : 's') + '</span>';
+    }
+
+    el.result.innerHTML = render(ops);
+  }
+
+  // ---- persistence ----
+  function save(){
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({
+        left: el.left.value,
+        right: el.right.value,
+        live: el.optLive.checked,
+        json: el.optJson.checked,
+        trim: el.optTrim.checked,
+        casei: el.optCase.checked
+      }));
+    } catch (e){ /* ignore quota / disabled storage */ }
+  }
+
+  function load(){
+    var raw;
+    try { raw = localStorage.getItem(LS_KEY); } catch (e){ raw = null; }
+    if (!raw) return;
+    try {
+      var s = JSON.parse(raw);
+      if (typeof s.left === 'string') el.left.value = s.left;
+      if (typeof s.right === 'string') el.right.value = s.right;
+      el.optLive.checked = !!s.live;
+      el.optJson.checked = !!s.json;
+      el.optTrim.checked = !!s.trim;
+      el.optCase.checked = !!s.casei;
+    } catch (e){ /* ignore corrupt state */ }
+  }
+
+  // ---- events ----
+  var debTimer = null;
+  function scheduleLive(){
+    save();
+    if (!el.optLive.checked) return;
+    if (debTimer) clearTimeout(debTimer);
+    debTimer = setTimeout(compare, 300);
+  }
+
+  el.left.addEventListener('input', scheduleLive);
+  el.right.addEventListener('input', scheduleLive);
+
+  [el.optJson, el.optTrim, el.optCase].forEach(function(c){
+    c.addEventListener('change', function(){ save(); compare(); });
+  });
+  el.optLive.addEventListener('change', function(){ save(); if (el.optLive.checked) compare(); });
+
+  el.compareBtn.addEventListener('click', compare);
+
+  el.swapBtn.addEventListener('click', function(){
+    var tmp = el.left.value; el.left.value = el.right.value; el.right.value = tmp;
+    save(); compare();
+  });
+
+  el.clearBtn.addEventListener('click', function(){
+    el.left.value = ''; el.right.value = '';
+    el.summary.innerHTML = ''; setMsg('');
+    el.result.innerHTML = '<div class="empty-state">Enter text on both sides and press Compare.</div>';
+    save();
+  });
+
+  // ---- init ----
+  load();
+  compare();
+})();
+</script>
+</body>
+</html>

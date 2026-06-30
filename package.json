@@ -1,0 +1,10 @@
+{
+  "name": "diff",
+  "version": "1.0.0",
+  "description": "Self-contained text/JSON diff viewer with an inline pure-JS diff (single-file, no deps)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "private": true
+}
